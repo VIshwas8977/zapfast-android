@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
                 onReact = viewModel::react,
                 onDeleteMessage = viewModel::deleteMessage,
                 onDownloadMedia = viewModel::downloadMedia,
+                onRequestAvatar = viewModel::requestAvatar,
                 onRequestPairCode = viewModel::requestPairCode,
                 onRelink = viewModel::relink,
                 onUnlink = viewModel::unlink,

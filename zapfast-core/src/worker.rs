@@ -383,6 +383,7 @@ impl Drop for ZapFastEngine {
 struct Worker {
     data_dir: PathBuf,
     media_dir: PathBuf,
+    thumb_dir: PathBuf,
     archive: Archive,
     commands: mpsc::UnboundedSender<Command>,
     wa_sender: mpsc::UnboundedSender<RuntimeEvent>,
@@ -396,6 +397,8 @@ struct Worker {
     me_pn: Option<String>,
     me_lid: Option<String>,
     avatar_inflight: HashSet<String>,
+    avatar_missing: HashSet<String>,
+    avatar_sem: Arc<tokio::sync::Semaphore>,
     media_inflight: HashSet<(String, String)>,
     syncing: bool,
     sync_deadline: Option<Instant>,
@@ -411,15 +414,27 @@ impl Worker {
         callback: EventCallback,
     ) -> anyhow::Result<Self> {
         let media_dir = cache_dir.join("media");
+        let thumb_dir = cache_dir.join("thumbs");
         let avatar_dir = cache_dir.join("avatars");
         std::fs::create_dir_all(&media_dir)?;
+        std::fs::create_dir_all(&thumb_dir)?;
         std::fs::create_dir_all(&avatar_dir)?;
         let archive = Archive::open(&data_dir.join("archive.db"), avatar_dir)?;
+        // Backfill inline photo/video preview thumbnails for already-synced messages.
+        for (chat_id, msg_id, raw) in archive.media_missing_thumbs(150) {
+            if let Ok(proto) = wa::Message::decode_from_slice(&raw)
+                && let Some(bytes) = extract_thumbnail(proto.get_base_message())
+                && let Some(path) = save_thumbnail(&thumb_dir, &msg_id, bytes)
+            {
+                let _ = archive.set_thumb_path(&chat_id, &msg_id, &path);
+            }
+        }
         let me_pn = archive.meta("me_pn");
         let me_lid = archive.meta("me_lid");
         Ok(Self {
             data_dir,
             media_dir,
+            thumb_dir,
             archive,
             commands,
             wa_sender,
@@ -433,6 +448,8 @@ impl Worker {
             me_pn,
             me_lid,
             avatar_inflight: HashSet::new(),
+            avatar_missing: HashSet::new(),
+            avatar_sem: Arc::new(tokio::sync::Semaphore::new(3)),
             media_inflight: HashSet::new(),
             syncing: false,
             sync_deadline: None,
@@ -759,12 +776,15 @@ impl Worker {
             Command::InternalAvatarReady { chat_id, path } => {
                 self.avatar_inflight.remove(&chat_id);
                 if let Some(path) = path {
+                    self.avatar_missing.remove(&chat_id);
                     let path_str = path.to_string_lossy().to_string();
                     let _ = self.archive.set_avatar_path(&chat_id, &path_str);
                     self.emit(CoreEvent::AvatarUpdated {
                         chat_id,
                         path: path_str,
                     });
+                } else {
+                    self.avatar_missing.insert(chat_id);
                 }
             }
             Command::InternalMediaReady {
@@ -839,8 +859,10 @@ impl Worker {
                     let lid = client.lid().map(|j| j.to_string());
                     self.remember_identity(pn, lid);
                 }
+                self.avatar_missing.clear();
                 self.set_status(LinkState::Connected);
                 self.emit_chats();
+                self.queue_missing_avatars(50);
             }
             E::Disconnected(disconnected) => {
                 let reason = disconnected.reason.to_string();
@@ -961,6 +983,7 @@ impl Worker {
                     self.set_status(LinkState::Connected);
                 }
                 self.emit_chats();
+                self.queue_missing_avatars(50);
             }
             E::PictureUpdate(update) => {
                 let id = self.archive.canonical(&update.jid.to_string());
@@ -1023,6 +1046,10 @@ impl Worker {
                             .ensure_chat(&chat_id, chat.name.as_deref(), is_group);
                         for msg in chat.messages {
                             let sender = self.archive.canonical(&msg.sender);
+                            let thumb_path = msg
+                                .thumb_bytes
+                                .as_deref()
+                                .and_then(|bytes| save_thumbnail(&self.thumb_dir, &msg.id, bytes));
                             let stored = StoredMessage {
                                 id: &msg.id,
                                 chat_id: &chat_id,
@@ -1033,6 +1060,7 @@ impl Worker {
                                 kind: msg.kind,
                                 body: &msg.body,
                                 media_path: None,
+                                thumb_path: thumb_path.as_deref(),
                                 mime_type: msg.mime_type.as_deref(),
                                 file_name: msg.file_name.as_deref(),
                                 file_size: msg.file_size,
@@ -1150,6 +1178,8 @@ impl Worker {
             DeliveryStatus::Delivered
         };
         let msg_id = info.id.to_string();
+        let thumb_path = extract_thumbnail(base)
+            .and_then(|bytes| save_thumbnail(&self.thumb_dir, &msg_id, bytes));
         let stored = StoredMessage {
             id: &msg_id,
             chat_id: &chat_id,
@@ -1160,6 +1190,7 @@ impl Worker {
             kind,
             body: &body,
             media_path: None,
+            thumb_path: thumb_path.as_deref(),
             mime_type: mime_type.as_deref(),
             file_name: file_name.as_deref(),
             file_size,
@@ -1203,6 +1234,7 @@ impl Worker {
             kind: MessageKind::Text,
             body: &text,
             media_path: None,
+            thumb_path: None,
             mime_type: None,
             file_name: None,
             file_size: 0,
@@ -1287,6 +1319,7 @@ impl Worker {
             kind,
             body: &caption_text,
             media_path: Some(&path_str),
+            thumb_path: None,
             mime_type: Some(&mime),
             file_name: guessed_name.as_deref(),
             file_size,
@@ -1552,9 +1585,16 @@ impl Worker {
         });
     }
 
+    fn queue_missing_avatars(&mut self, limit: usize) {
+        let missing = self.archive.chats_missing_avatars(limit);
+        for chat_id in missing {
+            self.fetch_avatar(chat_id);
+        }
+    }
+
     fn fetch_avatar(&mut self, chat_id: String) {
         let chat_id = self.archive.canonical(&chat_id);
-        if self.avatar_inflight.contains(&chat_id) {
+        if self.avatar_inflight.contains(&chat_id) || self.avatar_missing.contains(&chat_id) {
             return;
         }
         let path = self.archive.avatar_file_for(&chat_id);
@@ -1574,35 +1614,50 @@ impl Worker {
             });
             return;
         }
-        let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) else {
+        let Some(client) = self.client.clone() else {
             return;
         };
         if !client.is_socket_connected() {
             return;
         }
+        let mut candidates: Vec<Jid> = parse_jid(&chat_id).into_iter().collect();
+        for lid in self.archive.lids_for_pn(&chat_id) {
+            if let Some(lid_jid) = parse_jid(&lid) {
+                candidates.push(lid_jid);
+            }
+        }
+        if candidates.is_empty() {
+            return;
+        }
         self.avatar_inflight.insert(chat_id.clone());
         let commands = self.commands.clone();
+        let sem = Arc::clone(&self.avatar_sem);
         tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await.ok();
             let fetched = async {
-                let target = if jid.is_group() {
-                    whatsapp_rust::ProfilePictureTarget::Group(&jid)
-                } else {
-                    whatsapp_rust::ProfilePictureTarget::Contact(&jid)
-                };
-                let request = whatsapp_rust::ProfilePictureRequest::new(
-                    target,
-                    whatsapp_rust::ProfilePictureType::Preview,
-                );
-                let found = client
-                    .pictures()
-                    .lookup(request)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .into_found();
-                let Some(pic) = found else {
+                let mut found_url: Option<String> = None;
+                'search: for jid in &candidates {
+                    let target = if jid.is_group() {
+                        whatsapp_rust::ProfilePictureTarget::Group(jid)
+                    } else {
+                        whatsapp_rust::ProfilePictureTarget::Contact(jid)
+                    };
+                    for size in [
+                        whatsapp_rust::ProfilePictureType::Preview,
+                        whatsapp_rust::ProfilePictureType::Full,
+                    ] {
+                        let request = whatsapp_rust::ProfilePictureRequest::new(target.clone(), size);
+                        if let Ok(lookup) = client.pictures().lookup(request).await
+                            && let Some(pic) = lookup.into_found()
+                        {
+                            found_url = Some(pic.url);
+                            break 'search;
+                        }
+                    }
+                }
+                let Some(url) = found_url else {
                     return Ok::<Option<PathBuf>, String>(None);
                 };
-                let url = pic.url;
                 let bytes = tokio::task::spawn_blocking(move || {
                     ureq::get(&url)
                         .call()
@@ -1691,6 +1746,7 @@ struct ParsedHistoryMsg {
     quoted_id: Option<String>,
     quoted_sender: Option<String>,
     quoted_summary: Option<String>,
+    thumb_bytes: Option<Vec<u8>>,
     raw: Vec<u8>,
 }
 
@@ -1740,6 +1796,7 @@ fn parse_history_chunk(compressed: &[u8]) -> Result<ParsedHistoryChunk, String> 
             } else {
                 DeliveryStatus::Delivered
             };
+            let thumb_bytes = extract_thumbnail(base).map(|b| b.to_vec());
             let raw = msg.encode_to_vec();
             messages.push(ParsedHistoryMsg {
                 id,
@@ -1756,6 +1813,7 @@ fn parse_history_chunk(compressed: &[u8]) -> Result<ParsedHistoryChunk, String> 
                 quoted_id,
                 quoted_sender,
                 quoted_summary,
+                thumb_bytes,
                 raw,
             });
         }
@@ -1853,6 +1911,50 @@ fn classify_message(
         return Some((MessageKind::Location, label, None, None, 0));
     }
     None
+}
+
+fn extract_thumbnail(base: &wa::Message) -> Option<&[u8]> {
+    if let Some(bytes) = base
+        .image_message
+        .as_option()
+        .and_then(|m| m.jpeg_thumbnail.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        return Some(bytes);
+    }
+    if let Some(bytes) = base
+        .video_message
+        .as_option()
+        .and_then(|m| m.jpeg_thumbnail.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        return Some(bytes);
+    }
+    if let Some(bytes) = base
+        .ptv_message
+        .as_option()
+        .and_then(|m| m.jpeg_thumbnail.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        return Some(bytes);
+    }
+    None
+}
+
+fn save_thumbnail(thumb_dir: &Path, msg_id: &str, bytes: &[u8]) -> Option<String> {
+    let mut safe = String::with_capacity(msg_id.len());
+    for ch in msg_id.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            safe.push(ch);
+        } else {
+            safe.push('_');
+        }
+    }
+    let path = thumb_dir.join(format!("{safe}.jpg"));
+    if !path.exists() {
+        std::fs::write(&path, bytes).ok()?;
+    }
+    Some(path.to_string_lossy().to_string())
 }
 
 fn extract_quote(base: &wa::Message) -> (Option<String>, Option<String>, Option<String>) {

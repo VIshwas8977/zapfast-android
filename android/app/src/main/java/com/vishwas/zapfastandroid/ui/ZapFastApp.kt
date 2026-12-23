@@ -92,6 +92,7 @@ fun ZapFastApp(
     onReact: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
     onDownloadMedia: (String) -> Unit,
+    onRequestAvatar: (String) -> Unit,
     onRequestPairCode: (String) -> Unit,
     onRelink: () -> Unit,
     onUnlink: () -> Unit,
@@ -130,6 +131,7 @@ fun ZapFastApp(
                                 onToggleTheme = onToggleTheme,
                                 onSearchChange = onSearchChange,
                                 onSelectChat = { onSelectChat(it) },
+                                onRequestAvatar = onRequestAvatar,
                                 onUnlink = onUnlink,
                                 modifier = Modifier.width(320.dp).fillMaxHeight(),
                             )
@@ -185,6 +187,7 @@ fun ZapFastApp(
                             onToggleTheme = onToggleTheme,
                             onSearchChange = onSearchChange,
                             onSelectChat = { onSelectChat(it) },
+                            onRequestAvatar = onRequestAvatar,
                             onUnlink = onUnlink,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -219,6 +222,7 @@ private fun ChatListPane(
     onToggleTheme: () -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectChat: (String) -> Unit,
+    onRequestAvatar: (String) -> Unit,
     onUnlink: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -307,6 +311,9 @@ private fun ChatListPane(
 
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
             items(items = state.chats, key = { it.id }, contentType = { "chat" }) { chat ->
+                LaunchedEffect(chat.id, chat.avatarPath) {
+                    if (chat.avatarPath == null) onRequestAvatar(chat.id)
+                }
                 ChatRow(
                     chat = chat,
                     selected = chat.id == state.selectedChatId,
@@ -691,24 +698,78 @@ private fun MessageBubble(
                             )
                         }
                         MessageKind.IMAGE, MessageKind.STICKER -> {
-                            val bmp = remember(message.mediaPath) {
+                            val fullBmp = remember(message.mediaPath) {
                                 LocalImageCache.load(message.mediaPath, 420)
                             }
-                            if (bmp != null) {
+                            val thumbBmp = remember(message.thumbPath, fullBmp) {
+                                if (fullBmp == null) LocalImageCache.load(message.thumbPath, 240) else null
+                            }
+                            if (fullBmp != null) {
                                 Image(
-                                    bitmap = bmp,
+                                    bitmap = fullBmp,
                                     contentDescription = message.body.ifEmpty { "Image" },
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .widthIn(max = 280.dp)
+                                        .widthIn(min = 160.dp, max = 280.dp)
                                         .height(190.dp)
                                         .clip(RoundedCornerShape(10.dp)),
                                 )
+                            } else if (thumbBmp != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(min = 180.dp, max = 280.dp)
+                                        .height(190.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = message.hasDownloadableMedia, onClick = onDownload),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = thumbBmp,
+                                        contentDescription = "Photo preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.35f)),
+                                    )
+                                    if (message.hasDownloadableMedia) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(20.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Download,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                val sizeLabel = formatFileSize(message.fileSize)
+                                                Text(
+                                                    text = if (sizeLabel != null) "Download ($sizeLabel)" else "Download photo",
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             } else if (message.hasDownloadableMedia) {
                                 TextButton(onClick = onDownload) {
                                     Icon(Icons.Filled.Download, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Download photo", color = palette.accent, fontSize = 13.sp)
+                                    val sizeLabel = formatFileSize(message.fileSize)
+                                    Text(
+                                        text = if (sizeLabel != null) "Download photo ($sizeLabel)" else "Download photo",
+                                        color = palette.accent,
+                                        fontSize = 13.sp,
+                                    )
                                 }
                             }
                             if (message.body.isNotEmpty()) {
@@ -735,10 +796,55 @@ private fun MessageBubble(
                         }
                         MessageKind.VIDEO, MessageKind.AUDIO -> {
                             val label = if (message.kind == MessageKind.VIDEO) "Video" else "Voice / audio"
-                            Text(label, color = palette.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            if (message.mediaPath == null && message.hasDownloadableMedia) {
-                                TextButton(onClick = onDownload) {
-                                    Text("Download", color = palette.accent, fontSize = 12.sp)
+                            val thumbBmp = remember(message.thumbPath, message.kind) {
+                                if (message.kind == MessageKind.VIDEO) LocalImageCache.load(message.thumbPath, 240) else null
+                            }
+                            if (thumbBmp != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(min = 180.dp, max = 280.dp)
+                                        .height(160.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = message.hasDownloadableMedia && message.mediaPath == null, onClick = onDownload),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = thumbBmp,
+                                        contentDescription = "Video preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.35f)),
+                                    )
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(20.dp),
+                                    ) {
+                                        val sizeLabel = formatFileSize(message.fileSize)
+                                        Text(
+                                            text = if (message.mediaPath != null) "Video saved"
+                                            else if (sizeLabel != null) "Download video ($sizeLabel)"
+                                            else "Download video",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(label, color = palette.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                if (message.mediaPath == null && message.hasDownloadableMedia) {
+                                    TextButton(onClick = onDownload) {
+                                        val sizeLabel = formatFileSize(message.fileSize)
+                                        Text(
+                                            text = if (sizeLabel != null) "Download ($sizeLabel)" else "Download",
+                                            color = palette.accent,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -848,4 +954,13 @@ private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 private fun formatTime(epochSecs: Long): String {
     if (epochSecs <= 0L) return ""
     return timeFmt.format(Date(epochSecs * 1000L))
+}
+
+private fun formatFileSize(bytes: Long): String? {
+    if (bytes <= 0L) return null
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+        else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
 }

@@ -74,6 +74,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleEvent(event: ZapEvent) {
         when (event) {
             is ZapEvent.LinkChanged -> {
+                if (event.state is LinkState.Connected) {
+                    avatarsRequested.clear()
+                }
                 _state.update { cur ->
                     val clearNotice = event.state is LinkState.Connected || event.state is LinkState.Unlinked
                     cur.copy(
@@ -281,6 +284,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadMedia(messageId: String) {
         val chatId = _state.value.selectedChatId ?: return
         runCatching { bridge?.downloadMedia(chatId, messageId) }
+    }
+
+    fun requestAvatar(chatId: String) {
+        if (avatarsRequested.add(chatId)) {
+            runCatching { bridge?.fetchAvatar(chatId) }
+        }
     }
 
     fun sendPickedUri(uri: Uri, asImage: Boolean) {

@@ -89,6 +89,7 @@ pub struct StoredMessage<'a> {
     pub kind: MessageKind,
     pub body: &'a str,
     pub media_path: Option<&'a str>,
+    pub thumb_path: Option<&'a str>,
     pub mime_type: Option<&'a str>,
     pub file_name: Option<&'a str>,
     pub file_size: i64,
@@ -116,6 +117,8 @@ impl Archive {
              PRAGMA foreign_keys = OFF;",
         )?;
         conn.execute_batch(SCHEMA)?;
+        // Additive migration for inline photo/video preview thumbnails.
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN thumb_path TEXT", []);
 
         let mut lid_cache = HashMap::new();
         {
@@ -308,9 +311,9 @@ impl Archive {
         let changed = self.conn.execute(
             "INSERT INTO messages (
                 chat_id, id, sender_id, sender_name, from_me, timestamp,
-                kind, body, media_path, mime_type, file_name, file_size,
+                kind, body, media_path, thumb_path, mime_type, file_name, file_size,
                 status, quoted_id, quoted_sender, quoted_summary, raw
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
              ON CONFLICT(chat_id, id) DO UPDATE SET
                 status = CASE
                     WHEN excluded.status = 5 AND messages.status > 0 THEN messages.status
@@ -318,6 +321,7 @@ impl Archive {
                     ELSE messages.status
                 END,
                 media_path = COALESCE(messages.media_path, excluded.media_path),
+                thumb_path = COALESCE(messages.thumb_path, excluded.thumb_path),
                 raw = COALESCE(messages.raw, excluded.raw)",
             params![
                 msg.chat_id,
@@ -329,6 +333,7 @@ impl Archive {
                 kind_to_str(msg.kind),
                 msg.body,
                 msg.media_path,
+                msg.thumb_path,
                 msg.mime_type,
                 msg.file_name,
                 msg.file_size,
@@ -430,6 +435,60 @@ impl Archive {
         Ok(())
     }
 
+    pub fn set_thumb_path(&self, chat_id: &str, msg_id: &str, path: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET thumb_path = ?3 WHERE chat_id = ?1 AND id = ?2",
+            params![chat_id, msg_id, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn media_missing_thumbs(&self, limit: usize) -> Vec<(String, String, Vec<u8>)> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT chat_id, id, raw FROM messages
+             WHERE thumb_path IS NULL AND raw IS NOT NULL AND kind IN ('image', 'video')
+             ORDER BY timestamp DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![limit as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
+    }
+
+    pub fn lids_for_pn(&self, pn: &str) -> Vec<String> {
+        self.lid_cache
+            .iter()
+            .filter_map(|(lid, mapped_pn)| (mapped_pn == pn).then(|| lid.clone()))
+            .collect()
+    }
+
+    pub fn chats_missing_avatars(&self, limit: usize) -> Vec<String> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id FROM chats
+             WHERE archived = 0 AND (avatar_path IS NULL OR avatar_path = '')
+             ORDER BY pinned DESC, last_activity DESC
+             LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![limit as i64], |row| row.get::<_, String>(0))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect()
+    }
+
     pub fn set_avatar_path(&self, chat_id: &str, path: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE chats SET avatar_path = ?2 WHERE id = ?1",
@@ -497,7 +556,7 @@ impl Archive {
         self.conn
             .query_row(
                 "SELECT id, chat_id, sender_id, sender_name, from_me, timestamp,
-                        kind, body, media_path, mime_type, file_name, file_size,
+                        kind, body, media_path, thumb_path, mime_type, file_name, file_size,
                         status, quoted_id, quoted_sender, quoted_summary, reactions,
                         edited, raw IS NOT NULL
                  FROM messages WHERE chat_id = ?1 AND id = ?2",
@@ -567,7 +626,7 @@ impl Archive {
         let fetch = limit.saturating_add(1) as i64;
         let sql = if before_timestamp.is_some() {
             "SELECT id, chat_id, sender_id, sender_name, from_me, timestamp,
-                    kind, body, media_path, mime_type, file_name, file_size,
+                    kind, body, media_path, thumb_path, mime_type, file_name, file_size,
                     status, quoted_id, quoted_sender, quoted_summary, reactions,
                     edited, raw IS NOT NULL
              FROM messages
@@ -576,7 +635,7 @@ impl Archive {
              LIMIT ?3"
         } else {
             "SELECT id, chat_id, sender_id, sender_name, from_me, timestamp,
-                    kind, body, media_path, mime_type, file_name, file_size,
+                    kind, body, media_path, thumb_path, mime_type, file_name, file_size,
                     status, quoted_id, quoted_sender, quoted_summary, reactions,
                     edited, raw IS NOT NULL
              FROM messages
@@ -614,7 +673,7 @@ impl Archive {
         let pattern = format!("%{q}%");
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT id, chat_id, sender_id, sender_name, from_me, timestamp,
-                    kind, body, media_path, mime_type, file_name, file_size,
+                    kind, body, media_path, thumb_path, mime_type, file_name, file_size,
                     status, quoted_id, quoted_sender, quoted_summary, reactions,
                     edited, raw IS NOT NULL
              FROM messages
@@ -668,9 +727,10 @@ fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSummary> {
 fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
     let kind = kind_from_str(&row.get::<_, String>(6)?);
     let media_path: Option<String> = row.get(8)?;
-    let reactions_json: String = row.get(16)?;
+    let thumb_path: Option<String> = row.get(9)?;
+    let reactions_json: String = row.get(17)?;
     let reactions: Vec<ReactionEntry> = serde_json::from_str(&reactions_json).unwrap_or_default();
-    let has_raw: bool = row.get(18)?;
+    let has_raw: bool = row.get(19)?;
     let downloadable = has_raw
         && matches!(
             kind,
@@ -690,15 +750,16 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         kind,
         body: row.get(7)?,
         media_path,
-        mime_type: row.get(9)?,
-        file_name: row.get(10)?,
-        file_size: row.get(11)?,
-        status: DeliveryStatus::from_i32(row.get(12)?),
-        quoted_id: row.get(13)?,
-        quoted_sender: row.get(14)?,
-        quoted_summary: row.get(15)?,
+        thumb_path,
+        mime_type: row.get(10)?,
+        file_name: row.get(11)?,
+        file_size: row.get(12)?,
+        status: DeliveryStatus::from_i32(row.get(13)?),
+        quoted_id: row.get(14)?,
+        quoted_sender: row.get(15)?,
+        quoted_summary: row.get(16)?,
         reactions_summary: format_reactions(&reactions),
-        edited: row.get::<_, i64>(17)? != 0,
+        edited: row.get::<_, i64>(18)? != 0,
         has_downloadable_media: downloadable,
     })
 }

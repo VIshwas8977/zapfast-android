@@ -119,6 +119,7 @@ pub struct MessageRow {
     pub kind: MessageKind,
     pub body: String,
     pub media_path: Option<String>,
+    pub thumb_path: Option<String>,
     pub mime_type: Option<String>,
     pub file_name: Option<String>,
     pub file_size: i64,
