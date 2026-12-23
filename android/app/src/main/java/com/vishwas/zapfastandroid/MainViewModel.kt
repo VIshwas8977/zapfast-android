@@ -86,7 +86,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(syncing = event.syncing, syncPercent = event.percent.toInt()) }
             }
             is ZapEvent.ChatsUpdated -> {
-                _state.update { it.copy(chats = event.chats) }
+                _state.update { cur ->
+                    val clearDialNotice = event.chats.isNotEmpty() &&
+                        cur.notice?.let {
+                            it.startsWith("Resolving ") ||
+                                it.startsWith("TLS handshake ") ||
+                                it.startsWith("Opening WhatsApp") ||
+                                it.startsWith("Connected to server")
+                        } == true
+                    cur.copy(
+                        chats = event.chats,
+                        notice = if (clearDialNotice) null else cur.notice,
+                    )
+                }
                 event.chats.take(30).forEach { chat ->
                     if (chat.avatarPath == null && avatarsRequested.add(chat.id)) {
                         runCatching { bridge?.fetchAvatar(chat.id) }

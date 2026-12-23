@@ -545,6 +545,7 @@ impl Worker {
             }
         };
         let sender = self.wa_sender.clone();
+        // Also backfill contact names from history sync conversations & push_names.
         let status_cb = self.callback.clone();
         let transport_factory = crate::transport::HappyEyeballsTransportFactory::new(Arc::new(
             move |text| {
@@ -950,9 +951,15 @@ impl Worker {
                 self.emit_chat(&self.archive.canonical(&id));
             }
             E::HistorySync(lazy) => {
+                if !matches!(self.status, LinkState::Connected) {
+                    self.set_status(LinkState::Connected);
+                }
                 self.on_history_sync(lazy).await;
             }
             E::OfflineSyncCompleted(_) => {
+                if !matches!(self.status, LinkState::Connected) {
+                    self.set_status(LinkState::Connected);
+                }
                 self.emit_chats();
             }
             E::PictureUpdate(update) => {

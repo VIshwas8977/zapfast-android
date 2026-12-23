@@ -128,6 +128,31 @@ impl Archive {
             }
         }
 
+        // Keep contact names synchronized across previously ingested chats.
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, COALESCE(NULLIF(full_name, ''), NULLIF(push_name, '')) FROM contacts",
+        ) {
+            let entries: Vec<(String, String)> = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|(id, best)| Some((id, best?)))
+                .collect();
+            drop(stmt);
+            for (id, best) in entries {
+                let fallback = short_jid(&id);
+                let _ = conn.execute(
+                    "UPDATE chats SET name = ?2
+                     WHERE id = ?1 AND (name = '' OR name = ?1 OR name = ?3 OR name LIKE '+%')",
+                    params![id, best, fallback],
+                );
+            }
+        }
+
         Ok(Self {
             conn,
             in_batch: false,
@@ -220,9 +245,11 @@ impl Archive {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| push_name.filter(|s| !s.trim().is_empty()))
         {
+            let fallback = short_jid(&id);
             let _ = self.conn.execute(
-                "UPDATE chats SET name = ?2 WHERE id = ?1 AND (name = '' OR name = ?1)",
-                params![id, best],
+                "UPDATE chats SET name = ?2
+                 WHERE id = ?1 AND (name = '' OR name = ?1 OR name = ?3 OR name LIKE '+%' OR name = 'Group')",
+                params![id, best, fallback],
             );
         }
         Ok(())

@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -97,7 +99,13 @@ fun ZapFastApp(
 ) {
     val palette = if (state.darkTheme) ZapDarkPalette else ZapLightPalette
     CompositionLocalProvider(LocalZapPalette provides palette) {
-        Column(modifier = Modifier.fillMaxSize().background(palette.window)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.window)
+                .systemBarsPadding()
+                .imePadding(),
+        ) {
             val isLinked = state.linkState is LinkState.Connected ||
                 state.chats.isNotEmpty()
 
@@ -809,7 +817,12 @@ private fun AvatarCircle(name: String, path: String?, size: androidx.compose.ui.
         )
     } else {
         val initials = remember(name) {
-            name.trim().split(Regex("\\s+")).take(2).mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString("").ifEmpty { "?" }
+            val letters = name.trim()
+                .split(Regex("\\s+"))
+                .mapNotNull { word -> word.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() }
+                .take(2)
+                .joinToString("")
+            letters.ifEmpty { "?" }
         }
         Box(
             modifier = Modifier
