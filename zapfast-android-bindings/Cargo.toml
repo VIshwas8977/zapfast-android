@@ -1,0 +1,28 @@
+[package]
+name = "zapfast-android-bindings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "UniFFI Android bindings for zapfast-core"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "zapfast_android_bindings"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+default = []
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+android_logger = "0.14"
+log = "0.4"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+uniffi = "0.29"
+zapfast-core = { path = "../zapfast-core" }
