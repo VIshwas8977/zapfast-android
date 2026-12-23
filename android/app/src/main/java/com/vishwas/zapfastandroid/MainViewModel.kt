@@ -74,7 +74,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleEvent(event: ZapEvent) {
         when (event) {
             is ZapEvent.LinkChanged -> {
-                _state.update { it.copy(linkState = event.state) }
+                _state.update { cur ->
+                    val clearNotice = event.state is LinkState.Connected || event.state is LinkState.Unlinked
+                    cur.copy(
+                        linkState = event.state,
+                        notice = if (clearNotice) null else cur.notice,
+                    )
+                }
             }
             is ZapEvent.SyncProgress -> {
                 _state.update { it.copy(syncing = event.syncing, syncPercent = event.percent.toInt()) }

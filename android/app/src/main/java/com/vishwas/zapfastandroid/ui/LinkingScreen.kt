@@ -43,6 +43,7 @@ import uniffi.zapfast_android_bindings.LinkState
 @Composable
 fun LinkingScreen(
     linkState: LinkState,
+    statusDetail: String?,
     onRequestPairCode: (String) -> Unit,
     onRelink: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -96,9 +97,23 @@ fun LinkingScreen(
                         CircularProgressIndicator(color = palette.accent, modifier = Modifier.padding(24.dp))
                         Text(
                             text = if (linkState is LinkState.Starting) "Starting Rust engine…" else "Connecting to WhatsApp…",
-                            color = palette.secondary,
-                            fontSize = 14.sp,
+                            color = palette.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
                         )
+                        if (!statusDetail.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = statusDetail,
+                                color = palette.secondary,
+                                textAlign = TextAlign.Center,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        OutlinedButton(onClick = onRelink) {
+                            Text("Retry connection", color = palette.accent)
+                        }
                     }
                     is LinkState.Failed -> {
                         Text(
@@ -224,10 +239,30 @@ fun LinkingScreen(
                     }
                     is LinkState.Disconnected -> {
                         Text(
-                            text = "Reconnecting… (${linkState.reason})",
-                            color = palette.secondary,
+                            text = "Disconnected: ${linkState.reason}",
+                            color = palette.danger,
+                            textAlign = TextAlign.Center,
                             fontSize = 14.sp,
                         )
+                        if (!statusDetail.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = statusDetail,
+                                color = palette.secondary,
+                                textAlign = TextAlign.Center,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Button(
+                            onClick = onRelink,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accent,
+                                contentColor = palette.onAccent,
+                            ),
+                        ) {
+                            Text("Retry connection")
+                        }
                     }
                     is LinkState.Connected -> Unit
                 }

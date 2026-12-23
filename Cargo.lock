@@ -2620,6 +2620,7 @@ name = "zapfast-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "http",
  "log",
  "mime_guess2",
  "rusqlite",
@@ -2628,6 +2629,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-websockets",
  "ureq",
  "whatsapp-rust",
 ]

@@ -99,12 +99,12 @@ fun ZapFastApp(
     CompositionLocalProvider(LocalZapPalette provides palette) {
         Column(modifier = Modifier.fillMaxSize().background(palette.window)) {
             val isLinked = state.linkState is LinkState.Connected ||
-                state.linkState is LinkState.Disconnected ||
                 state.chats.isNotEmpty()
 
             if (!isLinked) {
                 LinkingScreen(
                     linkState = state.linkState,
+                    statusDetail = state.notice,
                     onRequestPairCode = onRequestPairCode,
                     onRelink = onRelink,
                     onToggleTheme = onToggleTheme,

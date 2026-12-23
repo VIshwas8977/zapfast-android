@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod model;
+pub mod transport;
 pub mod worker;
 
 pub use model::{

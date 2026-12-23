@@ -167,10 +167,11 @@ impl ZapFastEngine {
         let thread = std::thread::Builder::new()
             .name("zapfast-worker".into())
             .spawn(move || {
-                // Keep thread count tight (2 workers) for old tablet CPUs and 3 GB RAM.
+                // Keep thread count tight for old tablet CPUs and 3 GB RAM,
+                // with 4 lazy blocking threads so DNS + SQLite + HTTP never starve.
                 let runtime = match tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
-                    .max_blocking_threads(2)
+                    .max_blocking_threads(4)
                     .enable_all()
                     .build()
                 {
@@ -544,9 +545,16 @@ impl Worker {
             }
         };
         let sender = self.wa_sender.clone();
+        let status_cb = self.callback.clone();
+        let transport_factory = crate::transport::HappyEyeballsTransportFactory::new(Arc::new(
+            move |text| {
+                status_cb(CoreEvent::Notice { text });
+            },
+        ));
         let bot = Bot::builder()
             .with_backend(store)
             .with_presence_policy(PresencePolicy::Manual)
+            .with_transport_factory(transport_factory)
             .with_device_props(
                 DevicePropsOverride::new()
                     .with_os("ZapFast Tablet (Android)".to_owned())
@@ -834,11 +842,34 @@ impl Worker {
                 self.emit_chats();
             }
             E::Disconnected(disconnected) => {
+                let reason = disconnected.reason.to_string();
+                log::warn!("whatsapp disconnected: {reason}");
                 if matches!(self.status, LinkState::Connected | LinkState::Connecting) {
-                    self.set_status(LinkState::Disconnected {
-                        reason: disconnected.reason.to_string(),
+                    self.set_status(LinkState::Disconnected { reason });
+                } else {
+                    self.emit(CoreEvent::Notice {
+                        text: format!("Disconnected: {reason}"),
                     });
                 }
+            }
+            E::ConnectFailure(failure) => {
+                let detail = failure
+                    .message
+                    .as_deref()
+                    .map(|m| format!(": {m}"))
+                    .unwrap_or_default();
+                let msg = format!("Connection failed ({:?}){detail}", failure.reason);
+                log::warn!("{msg}");
+                if failure.reason.is_logged_out() {
+                    self.set_status(LinkState::LoggedOut);
+                } else {
+                    self.emit(CoreEvent::Notice { text: msg });
+                }
+            }
+            E::TemporaryBan(ban) => {
+                self.set_status(LinkState::Failed {
+                    reason: format!("WhatsApp temporarily blocked this account ({:?})", ban.code),
+                });
             }
             E::LoggedOut(_) => {
                 self.stop_bot().await;

@@ -15,6 +15,8 @@ thiserror = "2"
 # Same pinned whatsapp-rust commit used by crmne/zapfast v0.22.1, minus voip/opus/openh264.
 whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8d17998a49e08ffbc3d7ff24ba0df88819928572", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }
+tokio-websockets = { version = "0.13", default-features = false, features = ["client"] }
+http = "1"
 # Bundled SQLite (no OpenSSL build/RAM overhead on old 3 GB tablets).
 rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

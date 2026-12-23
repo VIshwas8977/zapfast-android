@@ -326,7 +326,7 @@ impl ZapFastBridge {
         #[cfg(target_os = "android")]
         android_logger::init_once(
             android_logger::Config::default()
-                .with_max_level(log::LevelFilter::Warn)
+                .with_max_level(log::LevelFilter::Info)
                 .with_tag("ZapFastRust"),
         );
 
