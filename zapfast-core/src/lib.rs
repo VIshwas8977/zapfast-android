@@ -6,6 +6,7 @@ pub mod transport;
 pub mod worker;
 
 pub use model::{
-    ChatSummary, CoreError, CoreEvent, DeliveryStatus, LinkState, MessageKind, MessageRow,
+    ChannelItem, ChatSummary, CommunityItem, CommunitySubgroupItem, CoreError, CoreEvent,
+    DeliveryStatus, LinkState, MessageKind, MessageRow, SharedMediaItem, StatusItem, StorageInfo,
 };
 pub use worker::ZapFastEngine;

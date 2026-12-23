@@ -33,12 +33,15 @@ use whatsapp_rust::waproto::protobuf::Message as _;
 
 use crate::archive::{Archive, StoredMessage, strip_device};
 use crate::model::{
-    CoreError, CoreEvent, DeliveryStatus, LinkState, MessageKind, preview_for,
+    ChannelItem, CommunityItem, CommunitySubgroupItem, CoreError, CoreEvent, DeliveryStatus,
+    LinkState, MessageKind, StatusItem, StorageInfo, preview_for,
 };
 
 const CHAT_LIST_LIMIT: usize = 200;
 const MESSAGE_PAGE_SIZE: usize = 50;
 const MAX_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
+const AUTO_PHOTO_MAX_BYTES: i64 = 512 * 1024;
+const STATUS_LIFE_SECS: i64 = 24 * 60 * 60;
 const AVATAR_STALE_SECS: u64 = 24 * 60 * 60;
 
 pub type EventCallback = Arc<dyn Fn(CoreEvent) + Send + Sync + 'static>;
@@ -56,6 +59,9 @@ enum Command {
     LoadMessages {
         chat_id: String,
         before_timestamp: Option<i64>,
+    },
+    FetchOlderFromPhone {
+        chat_id: String,
     },
     SearchMessages {
         query: String,
@@ -105,6 +111,90 @@ enum Command {
     },
     FetchAvatar {
         chat_id: String,
+    },
+    FetchFullAvatar {
+        chat_id: String,
+    },
+    LoadArchivedChats,
+    LoadStarred,
+    LoadCommunities,
+    RefreshCommunities,
+    LoadChannels,
+    RefreshChannels,
+    FetchChannelMessages {
+        channel_id: String,
+    },
+    LoadStatuses,
+    LoadChatShared {
+        chat_id: String,
+    },
+    LoadStorageInfo,
+    ClearCache,
+    SetPinned {
+        chat_id: String,
+        pinned: bool,
+    },
+    SetArchived {
+        chat_id: String,
+        archived: bool,
+    },
+    SetMuted {
+        chat_id: String,
+        muted: bool,
+    },
+    RenameChat {
+        chat_id: String,
+        name: String,
+    },
+    SetStarred {
+        chat_id: String,
+        message_id: String,
+        starred: bool,
+    },
+    FetchBlocklist,
+    SetBlocked {
+        chat_id: String,
+        blocked: bool,
+    },
+    LeaveGroup {
+        chat_id: String,
+    },
+    DeleteChat {
+        chat_id: String,
+    },
+    ExitAndDeleteGroup {
+        chat_id: String,
+    },
+    UnfollowChannel {
+        channel_id: String,
+    },
+    DeleteChannel {
+        channel_id: String,
+    },
+    SetAutoDownloadPhotos {
+        enabled: bool,
+    },
+    SetSendReadReceipts {
+        enabled: bool,
+    },
+    SetSendTyping {
+        enabled: bool,
+    },
+    SetKeepArchived {
+        enabled: bool,
+    },
+    InternalCommunitiesReady {
+        items: Vec<CommunityItem>,
+    },
+    InternalChannelsReady {
+        items: Vec<ChannelItem>,
+    },
+    InternalChannelMessagesReady {
+        channel_id: String,
+        messages: Vec<(String, i64, wa::Message)>,
+    },
+    InternalBlocklistReady {
+        ids: Vec<String>,
     },
     InternalSent {
         chat_id: String,
@@ -238,6 +328,10 @@ impl ZapFastEngine {
         })
     }
 
+    pub fn fetch_older_from_phone(&self, chat_id: String) -> Result<(), CoreError> {
+        self.send(Command::FetchOlderFromPhone { chat_id })
+    }
+
     pub fn search_messages(&self, query: String) -> Result<(), CoreError> {
         self.send(Command::SearchMessages { query })
     }
@@ -365,6 +459,127 @@ impl ZapFastEngine {
         self.send(Command::FetchAvatar { chat_id })
     }
 
+    pub fn fetch_full_avatar(&self, chat_id: String) -> Result<(), CoreError> {
+        self.send(Command::FetchFullAvatar { chat_id })
+    }
+
+    pub fn load_archived_chats(&self) -> Result<(), CoreError> {
+        self.send(Command::LoadArchivedChats)
+    }
+
+    pub fn load_starred(&self) -> Result<(), CoreError> {
+        self.send(Command::LoadStarred)
+    }
+
+    pub fn load_communities(&self) -> Result<(), CoreError> {
+        self.send(Command::LoadCommunities)
+    }
+
+    pub fn refresh_communities(&self) -> Result<(), CoreError> {
+        self.send(Command::RefreshCommunities)
+    }
+
+    pub fn load_channels(&self) -> Result<(), CoreError> {
+        self.send(Command::LoadChannels)
+    }
+
+    pub fn refresh_channels(&self) -> Result<(), CoreError> {
+        self.send(Command::RefreshChannels)
+    }
+
+    pub fn fetch_channel_messages(&self, channel_id: String) -> Result<(), CoreError> {
+        self.send(Command::FetchChannelMessages { channel_id })
+    }
+
+    pub fn load_statuses(&self) -> Result<(), CoreError> {
+        self.send(Command::LoadStatuses)
+    }
+
+    pub fn load_chat_shared(&self, chat_id: String) -> Result<(), CoreError> {
+        self.send(Command::LoadChatShared { chat_id })
+    }
+
+    pub fn load_storage_info(&self) -> Result<(), CoreError> {
+        self.send(Command::LoadStorageInfo)
+    }
+
+    pub fn clear_cache(&self) -> Result<(), CoreError> {
+        self.send(Command::ClearCache)
+    }
+
+    pub fn set_pinned(&self, chat_id: String, pinned: bool) -> Result<(), CoreError> {
+        self.send(Command::SetPinned { chat_id, pinned })
+    }
+
+    pub fn set_archived(&self, chat_id: String, archived: bool) -> Result<(), CoreError> {
+        self.send(Command::SetArchived { chat_id, archived })
+    }
+
+    pub fn set_muted(&self, chat_id: String, muted: bool) -> Result<(), CoreError> {
+        self.send(Command::SetMuted { chat_id, muted })
+    }
+
+    pub fn rename_chat(&self, chat_id: String, name: String) -> Result<(), CoreError> {
+        self.send(Command::RenameChat { chat_id, name })
+    }
+
+    pub fn set_starred(
+        &self,
+        chat_id: String,
+        message_id: String,
+        starred: bool,
+    ) -> Result<(), CoreError> {
+        self.send(Command::SetStarred {
+            chat_id,
+            message_id,
+            starred,
+        })
+    }
+
+    pub fn fetch_blocklist(&self) -> Result<(), CoreError> {
+        self.send(Command::FetchBlocklist)
+    }
+
+    pub fn set_blocked(&self, chat_id: String, blocked: bool) -> Result<(), CoreError> {
+        self.send(Command::SetBlocked { chat_id, blocked })
+    }
+
+    pub fn leave_group(&self, chat_id: String) -> Result<(), CoreError> {
+        self.send(Command::LeaveGroup { chat_id })
+    }
+
+    pub fn delete_chat(&self, chat_id: String) -> Result<(), CoreError> {
+        self.send(Command::DeleteChat { chat_id })
+    }
+
+    pub fn exit_and_delete_group(&self, chat_id: String) -> Result<(), CoreError> {
+        self.send(Command::ExitAndDeleteGroup { chat_id })
+    }
+
+    pub fn unfollow_channel(&self, channel_id: String) -> Result<(), CoreError> {
+        self.send(Command::UnfollowChannel { channel_id })
+    }
+
+    pub fn delete_channel(&self, channel_id: String) -> Result<(), CoreError> {
+        self.send(Command::DeleteChannel { channel_id })
+    }
+
+    pub fn set_auto_download_photos(&self, enabled: bool) -> Result<(), CoreError> {
+        self.send(Command::SetAutoDownloadPhotos { enabled })
+    }
+
+    pub fn set_send_read_receipts(&self, enabled: bool) -> Result<(), CoreError> {
+        self.send(Command::SetSendReadReceipts { enabled })
+    }
+
+    pub fn set_send_typing(&self, enabled: bool) -> Result<(), CoreError> {
+        self.send(Command::SetSendTyping { enabled })
+    }
+
+    pub fn set_keep_archived(&self, enabled: bool) -> Result<(), CoreError> {
+        self.send(Command::SetKeepArchived { enabled })
+    }
+
     pub fn shutdown(&mut self) {
         self.stopped.store(true, Ordering::Release);
         let _ = self.commands.send(Command::Shutdown);
@@ -403,6 +618,10 @@ struct Worker {
     syncing: bool,
     sync_deadline: Option<Instant>,
     last_chat_query: String,
+    auto_download_photos: bool,
+    send_read_receipts: bool,
+    send_typing: bool,
+    keep_archived: bool,
 }
 
 impl Worker {
@@ -421,14 +640,26 @@ impl Worker {
         std::fs::create_dir_all(&avatar_dir)?;
         let archive = Archive::open(&data_dir.join("archive.db"), avatar_dir)?;
         // Backfill inline photo/video preview thumbnails for already-synced messages.
-        for (chat_id, msg_id, raw) in archive.media_missing_thumbs(150) {
-            if let Ok(proto) = wa::Message::decode_from_slice(&raw)
-                && let Some(bytes) = extract_thumbnail(proto.get_base_message())
-                && let Some(path) = save_thumbnail(&thumb_dir, &msg_id, bytes)
-            {
-                let _ = archive.set_thumb_path(&chat_id, &msg_id, &path);
+        let pending_thumbs = archive.media_missing_thumbs(150);
+        let mut with_thumb = 0usize;
+        let mut saved_thumb = 0usize;
+        for (chat_id, msg_id, raw) in &pending_thumbs {
+            if let Ok(proto) = wa::Message::decode_from_slice(raw) {
+                if let Some(bytes) = extract_thumbnail(proto.get_base_message()) {
+                    with_thumb += 1;
+                    if let Some(path) = save_thumbnail(&thumb_dir, msg_id, bytes) {
+                        let _ = archive.set_thumb_path(chat_id, msg_id, &path);
+                        saved_thumb += 1;
+                    }
+                }
             }
         }
+        log::info!(
+            "thumb backfill: scanned={} with_jpeg_thumbnail={} saved={}",
+            pending_thumbs.len(),
+            with_thumb,
+            saved_thumb
+        );
         let me_pn = archive.meta("me_pn");
         let me_lid = archive.meta("me_lid");
         Ok(Self {
@@ -454,6 +685,10 @@ impl Worker {
             syncing: false,
             sync_deadline: None,
             last_chat_query: String::new(),
+            auto_download_photos: true,
+            send_read_receipts: true,
+            send_typing: true,
+            keep_archived: true,
         })
     }
 
@@ -669,10 +904,47 @@ impl Worker {
                     self.archive
                         .load_messages(&chat_id, before_timestamp, MESSAGE_PAGE_SIZE);
                 self.emit(CoreEvent::MessagesLoaded {
-                    chat_id,
+                    chat_id: chat_id.clone(),
                     messages,
                     has_more,
                     prepend: before_timestamp.is_some(),
+                });
+                if self.auto_download_photos && before_timestamp.is_none() {
+                    let candidates =
+                        self.archive
+                            .auto_photo_candidates(&chat_id, AUTO_PHOTO_MAX_BYTES, 8);
+                    for msg_id in candidates {
+                        self.download_media(chat_id.clone(), msg_id);
+                    }
+                }
+            }
+            Command::FetchOlderFromPhone { chat_id } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) else {
+                    self.emit(CoreEvent::Notice {
+                        text: "Not connected to WhatsApp".into(),
+                    });
+                    return;
+                };
+                let (id, from_me, timestamp) = self
+                    .archive
+                    .oldest_message_anchor(&chat_id)
+                    .unwrap_or_else(|| (String::new(), false, now_secs()));
+                let callback = self.callback.clone();
+                tokio::spawn(async move {
+                    match client
+                        .fetch_message_history(&jid, &id, from_me, timestamp, 50)
+                        .await
+                    {
+                        Ok(_) => {
+                            log::info!("requested 50 older messages from phone");
+                        }
+                        Err(err) => {
+                            callback(CoreEvent::Notice {
+                                text: format!("Could not load older messages: {err}"),
+                            });
+                        }
+                    }
                 });
             }
             Command::SearchMessages { query } => {
@@ -732,6 +1004,9 @@ impl Worker {
                 self.mark_read(chat_id);
             }
             Command::SetTyping { chat_id, typing } => {
+                if !self.send_typing {
+                    return;
+                }
                 let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) else {
                     return;
                 };
@@ -751,6 +1026,390 @@ impl Worker {
             }
             Command::FetchAvatar { chat_id } => {
                 self.fetch_avatar(chat_id);
+            }
+            Command::FetchFullAvatar { chat_id } => {
+                self.fetch_full_avatar(chat_id);
+            }
+            Command::LoadArchivedChats => {
+                let chats = self.archive.list_archived_chats(CHAT_LIST_LIMIT);
+                self.emit(CoreEvent::ArchivedChatsUpdated { chats });
+            }
+            Command::LoadStarred => {
+                let messages = self.archive.list_starred_messages(100);
+                self.emit(CoreEvent::StarredUpdated { messages });
+            }
+            Command::LoadCommunities => {
+                let communities = self.archive.list_communities();
+                self.emit(CoreEvent::CommunitiesUpdated { communities });
+            }
+            Command::RefreshCommunities => {
+                self.refresh_communities();
+            }
+            Command::LoadChannels => {
+                let channels = self.archive.list_channels();
+                self.emit(CoreEvent::ChannelsUpdated { channels });
+            }
+            Command::RefreshChannels => {
+                self.refresh_channels();
+            }
+            Command::FetchChannelMessages { channel_id } => {
+                self.fetch_channel_messages(channel_id);
+            }
+            Command::LoadStatuses => {
+                let since = now_secs() - STATUS_LIFE_SECS;
+                let statuses = self.archive.list_statuses(since);
+                self.emit(CoreEvent::StatusesUpdated { statuses });
+            }
+            Command::LoadChatShared { chat_id } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let items = self.archive.list_chat_shared(&chat_id, 90);
+                self.emit(CoreEvent::ChatSharedUpdated { chat_id, items });
+            }
+            Command::LoadStorageInfo => {
+                self.emit_storage_info();
+            }
+            Command::ClearCache => {
+                for dir in [&self.media_dir, &self.thumb_dir, &self.avatar_dir()] {
+                    if let Ok(entries) = std::fs::read_dir(dir) {
+                        for entry in entries.flatten() {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+                let _ = self.archive.clear_cached_media_refs();
+                self.avatar_missing.clear();
+                self.emit_chats();
+                self.emit_storage_info();
+                self.emit(CoreEvent::Notice {
+                    text: "Cache cleared".into(),
+                });
+            }
+            Command::SetPinned { chat_id, pinned } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let _ = self.archive.set_pinned(&chat_id, pinned, now_secs() * 1000);
+                self.emit_chat(&chat_id);
+                self.emit_chats();
+                if let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) {
+                    let callback = self.callback.clone();
+                    tokio::spawn(async move {
+                        let res = if pinned {
+                            client.chat_actions().pin_chat(&jid).await
+                        } else {
+                            client.chat_actions().unpin_chat(&jid).await
+                        };
+                        if let Err(err) = res {
+                            callback(CoreEvent::Notice {
+                                text: format!("Could not sync pin state: {err}"),
+                            });
+                        }
+                    });
+                }
+            }
+            Command::SetArchived { chat_id, archived } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let _ = self.archive.set_archived(&chat_id, archived);
+                self.emit_chats();
+                let arch_list = self.archive.list_archived_chats(CHAT_LIST_LIMIT);
+                self.emit(CoreEvent::ArchivedChatsUpdated { chats: arch_list });
+                if let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) {
+                    let callback = self.callback.clone();
+                    tokio::spawn(async move {
+                        let res = if archived {
+                            client.chat_actions().archive_chat(&jid, None).await
+                        } else {
+                            client.chat_actions().unarchive_chat(&jid, None).await
+                        };
+                        if let Err(err) = res {
+                            callback(CoreEvent::Notice {
+                                text: format!("Could not sync archive state: {err}"),
+                            });
+                        }
+                    });
+                }
+            }
+            Command::SetMuted { chat_id, muted } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let _ = self.archive.set_muted(&chat_id, muted.then_some(0));
+                self.emit_chat(&chat_id);
+                if let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) {
+                    let callback = self.callback.clone();
+                    tokio::spawn(async move {
+                        let res = if muted {
+                            client.chat_actions().mute_chat(&jid).await
+                        } else {
+                            client.chat_actions().unmute_chat(&jid).await
+                        };
+                        if let Err(err) = res {
+                            callback(CoreEvent::Notice {
+                                text: format!("Could not sync mute state: {err}"),
+                            });
+                        }
+                    });
+                }
+            }
+            Command::RenameChat { chat_id, name } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let _ = self.archive.rename_chat(&chat_id, &name);
+                self.emit_chat(&chat_id);
+                self.emit_chats();
+            }
+            Command::SetStarred {
+                chat_id,
+                message_id,
+                starred,
+            } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                if self
+                    .archive
+                    .set_starred(&chat_id, &message_id, starred)
+                    .unwrap_or(false)
+                    && let Some(row) = self.archive.message(&chat_id, &message_id)
+                {
+                    self.emit(CoreEvent::MessageChanged { message: row });
+                }
+                let messages = self.archive.list_starred_messages(100);
+                self.emit(CoreEvent::StarredUpdated { messages });
+            }
+            Command::FetchBlocklist => {
+                let Some(client) = self.client.clone() else {
+                    return;
+                };
+                let commands = self.commands.clone();
+                tokio::spawn(async move {
+                    if let Ok(list) = client.blocking().get_blocklist().await {
+                        let ids = list.into_iter().map(|entry| entry.jid.to_string()).collect();
+                        let _ = commands.send(Command::InternalBlocklistReady { ids });
+                    }
+                });
+            }
+            Command::SetBlocked { chat_id, blocked } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) else {
+                    return;
+                };
+                let commands = self.commands.clone();
+                let callback = self.callback.clone();
+                tokio::spawn(async move {
+                    let res = if blocked {
+                        client.blocking().block(&jid).await
+                    } else {
+                        client.blocking().unblock(&jid).await
+                    };
+                    match res {
+                        Ok(()) => {
+                            callback(CoreEvent::Notice {
+                                text: if blocked {
+                                    "Contact blocked".into()
+                                } else {
+                                    "Contact unblocked".into()
+                                },
+                            });
+                            let _ = commands.send(Command::FetchBlocklist);
+                        }
+                        Err(err) => {
+                            callback(CoreEvent::Notice {
+                                text: format!("Block action failed: {err}"),
+                            });
+                        }
+                    }
+                });
+            }
+            Command::LeaveGroup { chat_id } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) else {
+                    self.emit(CoreEvent::Notice {
+                        text: "Not connected to WhatsApp".into(),
+                    });
+                    return;
+                };
+                let callback = self.callback.clone();
+                tokio::spawn(async move {
+                    match client.groups().leave(jid).await {
+                        Ok(()) => callback(CoreEvent::Notice {
+                            text: "Exited group".into(),
+                        }),
+                        Err(err) => callback(CoreEvent::Notice {
+                            text: format!("Could not exit group: {err}"),
+                        }),
+                    }
+                });
+            }
+            Command::DeleteChat { chat_id } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let _ = self.archive.delete_chat_local(&chat_id);
+                self.emit_chats();
+                self.emit(CoreEvent::ArchivedChatsUpdated {
+                    chats: self.archive.list_archived_chats(CHAT_LIST_LIMIT),
+                });
+                if let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) {
+                    let callback = self.callback.clone();
+                    tokio::spawn(async move {
+                        if let Err(err) = client.chat_actions().delete_chat(&jid, true, None).await {
+                            callback(CoreEvent::Notice {
+                                text: format!("Deleted locally (sync warning: {err})"),
+                            });
+                        }
+                    });
+                }
+            }
+            Command::ExitAndDeleteGroup { chat_id } => {
+                let chat_id = self.archive.canonical(&chat_id);
+                let _ = self.archive.delete_chat_local(&chat_id);
+                self.emit_chats();
+                self.emit(CoreEvent::ArchivedChatsUpdated {
+                    chats: self.archive.list_archived_chats(CHAT_LIST_LIMIT),
+                });
+                if let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) {
+                    let callback = self.callback.clone();
+                    tokio::spawn(async move {
+                        let _ = client.groups().leave(jid.clone()).await;
+                        match client.chat_actions().delete_chat(&jid, true, None).await {
+                            Ok(()) => callback(CoreEvent::Notice {
+                                text: "Exited and deleted group".into(),
+                            }),
+                            Err(err) => callback(CoreEvent::Notice {
+                                text: format!("Exited group (delete sync warning: {err})"),
+                            }),
+                        }
+                    });
+                }
+            }
+            Command::UnfollowChannel { channel_id } => {
+                let _ = self.archive.delete_chat_local(&channel_id);
+                self.emit(CoreEvent::ChannelsUpdated {
+                    channels: self.archive.list_channels(),
+                });
+                if let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&channel_id)) {
+                    let callback = self.callback.clone();
+                    tokio::spawn(async move {
+                        match client.newsletter().leave(&jid).await {
+                            Ok(()) => callback(CoreEvent::Notice {
+                                text: "Unfollowed channel".into(),
+                            }),
+                            Err(err) => callback(CoreEvent::Notice {
+                                text: format!("Channel removed locally (sync warning: {err})"),
+                            }),
+                        }
+                    });
+                }
+            }
+            Command::DeleteChannel { channel_id } => {
+                let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&channel_id)) else {
+                    self.emit(CoreEvent::Notice {
+                        text: "Not connected to WhatsApp".into(),
+                    });
+                    return;
+                };
+                let _ = self.archive.delete_chat_local(&channel_id);
+                self.emit(CoreEvent::ChannelsUpdated {
+                    channels: self.archive.list_channels(),
+                });
+                let callback = self.callback.clone();
+                tokio::spawn(async move {
+                    match client.newsletter().delete(&jid).await {
+                        Ok(()) => callback(CoreEvent::Notice {
+                            text: "Channel deleted".into(),
+                        }),
+                        Err(_) => {
+                            // If not the owner, unfollow instead so the user isn't stuck.
+                            match client.newsletter().leave(&jid).await {
+                                Ok(()) => callback(CoreEvent::Notice {
+                                    text: "Not channel owner — unfollowed channel instead".into(),
+                                }),
+                                Err(err) => callback(CoreEvent::Notice {
+                                    text: format!("Could not delete/unfollow channel: {err}"),
+                                }),
+                            }
+                        }
+                    }
+                });
+            }
+            Command::SetAutoDownloadPhotos { enabled } => {
+                self.auto_download_photos = enabled;
+            }
+            Command::SetSendReadReceipts { enabled } => {
+                self.send_read_receipts = enabled;
+            }
+            Command::SetSendTyping { enabled } => {
+                self.send_typing = enabled;
+            }
+            Command::SetKeepArchived { enabled } => {
+                self.keep_archived = enabled;
+            }
+            Command::InternalCommunitiesReady { items } => {
+                let _ = self.archive.replace_communities(&items);
+                // Fetch profile photos for every community and subgroup.
+                for c in &items {
+                    let _ = self.archive.ensure_chat(&c.id, Some(&c.name), true);
+                    self.fetch_avatar(c.id.clone());
+                    for sg in &c.subgroups {
+                        let _ = self.archive.ensure_chat(&sg.id, Some(&sg.name), true);
+                        self.fetch_avatar(sg.id.clone());
+                    }
+                }
+                self.emit(CoreEvent::CommunitiesUpdated {
+                    communities: self.archive.list_communities(),
+                });
+            }
+            Command::InternalChannelsReady { items } => {
+                let _ = self.archive.replace_channels(&items);
+                for ch in &items {
+                    let _ = self.archive.ensure_chat(&ch.id, Some(&ch.name), false);
+                    if let Some(av) = ch.avatar_path.as_deref() {
+                        let _ = self.archive.set_avatar_path(&ch.id, av);
+                    }
+                }
+                self.emit(CoreEvent::ChannelsUpdated { channels: items });
+            }
+            Command::InternalChannelMessagesReady {
+                channel_id,
+                messages,
+            } => {
+                let _ = self.archive.begin_batch();
+                for (msg_id, ts, msg) in messages {
+                    let base = msg.get_base_message();
+                    if let Some((kind, body, mime_type, file_name, file_size)) =
+                        classify_message(base)
+                    {
+                        let thumb_path = extract_thumbnail(base)
+                            .and_then(|bytes| save_thumbnail(&self.thumb_dir, &msg_id, bytes));
+                        let raw = msg.encode_to_vec();
+                        let stored = StoredMessage {
+                            id: &msg_id,
+                            chat_id: &channel_id,
+                            sender_id: &channel_id,
+                            sender_name: None,
+                            from_me: false,
+                            timestamp: ts,
+                            kind,
+                            body: &body,
+                            media_path: None,
+                            thumb_path: thumb_path.as_deref(),
+                            mime_type: mime_type.as_deref(),
+                            file_name: file_name.as_deref(),
+                            file_size,
+                            status: DeliveryStatus::Delivered,
+                            quoted_id: None,
+                            quoted_sender: None,
+                            quoted_summary: None,
+                            raw: Some(&raw),
+                        };
+                        let _ = self.archive.store_message(&stored, false);
+                    }
+                }
+                let _ = self.archive.commit_batch();
+                let (loaded, has_more) =
+                    self.archive
+                        .load_messages(&channel_id, None, MESSAGE_PAGE_SIZE);
+                self.emit(CoreEvent::MessagesLoaded {
+                    chat_id: channel_id,
+                    messages: loaded,
+                    has_more,
+                    prepend: false,
+                });
+            }
+            Command::InternalBlocklistReady { ids } => {
+                self.emit(CoreEvent::BlocklistUpdated { ids });
             }
             Command::InternalSent {
                 chat_id,
@@ -780,9 +1439,14 @@ impl Worker {
                     let path_str = path.to_string_lossy().to_string();
                     let _ = self.archive.set_avatar_path(&chat_id, &path_str);
                     self.emit(CoreEvent::AvatarUpdated {
-                        chat_id,
+                        chat_id: chat_id.clone(),
                         path: path_str,
                     });
+                    if self.archive.is_community_id(&chat_id) {
+                        self.emit(CoreEvent::CommunitiesUpdated {
+                            communities: self.archive.list_communities(),
+                        });
+                    }
                 } else {
                     self.avatar_missing.insert(chat_id);
                 }
@@ -862,7 +1526,20 @@ impl Worker {
                 self.avatar_missing.clear();
                 self.set_status(LinkState::Connected);
                 self.emit_chats();
-                self.queue_missing_avatars(50);
+                let archived = self.archive.list_archived_chats(CHAT_LIST_LIMIT);
+                self.emit(CoreEvent::ArchivedChatsUpdated { chats: archived });
+                self.emit(CoreEvent::CommunitiesUpdated {
+                    communities: self.archive.list_communities(),
+                });
+                self.emit(CoreEvent::ChannelsUpdated {
+                    channels: self.archive.list_channels(),
+                });
+                self.emit(CoreEvent::StatusesUpdated {
+                    statuses: self.archive.list_statuses(now_secs() - STATUS_LIFE_SECS),
+                });
+                self.queue_missing_avatars(250);
+                self.refresh_communities();
+                self.refresh_channels();
             }
             E::Disconnected(disconnected) => {
                 let reason = disconnected.reason.to_string();
@@ -991,6 +1668,36 @@ impl Worker {
                     self.fetch_avatar(id);
                 }
             }
+            E::ArchiveUpdate(update) => {
+                let chat = self.archive.canonical(&update.jid.to_string());
+                let archived = update.action.archived.unwrap_or(false);
+                let _ = self.archive.ensure_chat(&chat, None, chat.ends_with("@g.us"));
+                let _ = self.archive.set_archived(&chat, archived);
+                self.emit_chats();
+                self.emit(CoreEvent::ArchivedChatsUpdated {
+                    chats: self.archive.list_archived_chats(CHAT_LIST_LIMIT),
+                });
+            }
+            E::PinUpdate(update) => {
+                let chat = self.archive.canonical(&update.jid.to_string());
+                let pinned = update.action.pinned.unwrap_or(false);
+                let _ = self.archive.ensure_chat(&chat, None, chat.ends_with("@g.us"));
+                let _ = self
+                    .archive
+                    .set_pinned(&chat, pinned, update.timestamp.as_millis());
+                self.emit_chat(&chat);
+                self.emit_chats();
+            }
+            E::MuteUpdate(update) => {
+                let chat = self.archive.canonical(&update.jid.to_string());
+                let until = if update.action.muted.unwrap_or(false) {
+                    Some(update.action.mute_end_timestamp.unwrap_or(0))
+                } else {
+                    None
+                };
+                let _ = self.archive.set_muted(&chat, until);
+                self.emit_chat(&chat);
+            }
             E::MarkChatAsReadUpdate(update) => {
                 let chat_id = self.archive.canonical(&update.jid.to_string());
                 if update.action.read.unwrap_or(true) {
@@ -1044,7 +1751,20 @@ impl Worker {
                         let _ = self
                             .archive
                             .ensure_chat(&chat_id, chat.name.as_deref(), is_group);
+                        if let Some(archived) = chat.archived {
+                            let _ = self.archive.set_archived(&chat_id, archived);
+                        }
+                        if let Some(pinned_at) = chat.pinned_at {
+                            let _ = self.archive.set_pinned(&chat_id, pinned_at > 0, pinned_at);
+                        }
+                        if let Some(muted_until) = chat.muted_until {
+                            let _ = self.archive.set_muted(&chat_id, muted_until);
+                        }
+                        let mut stored_ids = Vec::new();
+                        let mut new_ids = Vec::new();
                         for msg in chat.messages {
+                            let is_new = on_demand
+                                && self.archive.message(&chat_id, &msg.id).is_none();
                             let sender = self.archive.canonical(&msg.sender);
                             let thumb_path = msg
                                 .thumb_bytes
@@ -1070,7 +1790,40 @@ impl Worker {
                                 quoted_summary: msg.quoted_summary.as_deref(),
                                 raw: Some(&msg.raw),
                             };
-                            let _ = self.archive.store_message(&stored, false);
+                            if self.archive.store_message(&stored, false).unwrap_or(false) {
+                                if is_new {
+                                    new_ids.push(msg.id.clone());
+                                }
+                                stored_ids.push(msg.id);
+                            }
+                        }
+                        if on_demand {
+                            let ids = if !new_ids.is_empty() {
+                                new_ids
+                            } else {
+                                stored_ids
+                            };
+                            if ids.is_empty() {
+                                self.emit(CoreEvent::Notice {
+                                    text: "No older messages found on your phone".into(),
+                                });
+                            } else {
+                                let mut fetched = Vec::with_capacity(ids.len());
+                                for id in ids {
+                                    if let Some(row) = self.archive.message(&chat_id, &id) {
+                                        fetched.push(row);
+                                    }
+                                }
+                                fetched.sort_by(|a, b| {
+                                    a.timestamp.cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id))
+                                });
+                                self.emit(CoreEvent::MessagesLoaded {
+                                    chat_id: chat_id.clone(),
+                                    messages: fetched,
+                                    has_more: false,
+                                    prepend: true,
+                                });
+                            }
                         }
                     }
                     let _ = self.archive.commit_batch();
@@ -1088,6 +1841,37 @@ impl Worker {
 
     fn ingest_message(&mut self, message: &wa::Message, info: &MessageInfo) -> Option<String> {
         let base = message.get_base_message();
+        // Capture status ("Updates") posts separately from chats.
+        if info.source.chat.is_status_broadcast() {
+            let sender_id = self.archive.canonical(&info.source.sender.to_string());
+            let sender_name = if !info.push_name.trim().is_empty() {
+                info.push_name.to_string()
+            } else {
+                self.archive.display_name(&sender_id)
+            };
+            if let Some((kind, body, _, _, _)) = classify_message(base) {
+                let bg = base
+                    .extended_text_message
+                    .as_option()
+                    .and_then(|m| m.background_argb);
+                let item = StatusItem {
+                    id: info.id.to_string(),
+                    sender_id,
+                    sender_name,
+                    timestamp: info.timestamp.as_secs(),
+                    kind,
+                    body,
+                    media_path: None,
+                    background_argb: bg,
+                };
+                let _ = self.archive.upsert_status(&item);
+                let since = now_secs() - STATUS_LIFE_SECS;
+                self.emit(CoreEvent::StatusesUpdated {
+                    statuses: self.archive.list_statuses(since),
+                });
+            }
+            return None;
+        }
         let chat_id = self.archive.canonical(&info.source.chat.to_string());
         let sender_id = self.archive.canonical(&info.source.sender.to_string());
 
@@ -1201,6 +1985,9 @@ impl Worker {
             raw: Some(&raw),
         };
         let _ = self.archive.store_message(&stored, true);
+        if !self.keep_archived {
+            let _ = self.archive.set_archived(&chat_id, false);
+        }
         if let Some(row) = self.archive.message(&chat_id, &msg_id) {
             self.emit(CoreEvent::MessageChanged { message: row });
         }
@@ -1481,7 +2268,7 @@ impl Worker {
         let chat_id = self.archive.canonical(&chat_id);
         let ids = self.archive.mark_chat_read(&chat_id).unwrap_or_default();
         self.emit_chat(&chat_id);
-        if ids.is_empty() {
+        if ids.is_empty() || !self.send_read_receipts {
             return;
         }
         let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&chat_id)) else {
@@ -1585,8 +2372,341 @@ impl Worker {
         });
     }
 
+    fn avatar_dir(&self) -> PathBuf {
+        self.media_dir
+            .parent()
+            .unwrap_or(&self.media_dir)
+            .join("avatars")
+    }
+
+    fn emit_storage_info(&self) {
+        let dir_stats = |dir: &Path| -> (u64, u64) {
+            let mut bytes = 0u64;
+            let mut count = 0u64;
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata()
+                        && meta.is_file()
+                    {
+                        bytes += meta.len();
+                        count += 1;
+                    }
+                }
+            }
+            (bytes, count)
+        };
+        let mut images_bytes = 0u64;
+        let mut images_count = 0u64;
+        let mut videos_bytes = 0u64;
+        let mut videos_count = 0u64;
+        let mut docs_bytes = 0u64;
+        let mut docs_count = 0u64;
+        if let Ok(entries) = std::fs::read_dir(&self.media_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = entry.metadata() else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                match ext.as_str() {
+                    "jpg" | "jpeg" | "png" | "webp" | "gif" => {
+                        images_bytes += meta.len();
+                        images_count += 1;
+                    }
+                    "mp4" | "mkv" | "webm" => {
+                        videos_bytes += meta.len();
+                        videos_count += 1;
+                    }
+                    _ => {
+                        docs_bytes += meta.len();
+                        docs_count += 1;
+                    }
+                }
+            }
+        }
+        let (avatars_bytes, _) = dir_stats(&self.avatar_dir());
+        let (thumbs_bytes, _) = dir_stats(&self.thumb_dir);
+        let total_bytes = images_bytes + videos_bytes + docs_bytes + avatars_bytes + thumbs_bytes;
+        self.emit(CoreEvent::StorageUpdated {
+            info: StorageInfo {
+                images_bytes,
+                images_count,
+                videos_bytes,
+                videos_count,
+                docs_bytes,
+                docs_count,
+                avatars_bytes,
+                thumbs_bytes,
+                total_bytes,
+                archive_path: self.data_dir.join("archive.db").to_string_lossy().to_string(),
+            },
+        });
+    }
+
+    fn refresh_channels(&mut self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !client.is_socket_connected() {
+            return;
+        }
+        let commands = self.commands.clone();
+        let avatar_dir = self.avatar_dir();
+        tokio::spawn(async move {
+            let Ok(list) = client.newsletter().list_subscribed().await else {
+                return;
+            };
+            let mut items = Vec::with_capacity(list.len());
+            for meta in list {
+                let id = meta.jid.to_string();
+                let direct = meta
+                    .preview_url
+                    .as_deref()
+                    .or(meta.picture_url.as_deref())
+                    .map(str::to_owned);
+                let mut safe = String::with_capacity(id.len());
+                for ch in id.chars() {
+                    if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                        safe.push(ch);
+                    } else {
+                        safe.push('_');
+                    }
+                }
+                let local_avatar = avatar_dir.join(format!("{safe}.jpg"));
+                let avatar_path = if local_avatar.exists() && local_avatar.metadata().is_ok_and(|m| m.len() > 0) {
+                    Some(local_avatar.to_string_lossy().to_string())
+                } else if let Some(dp) = direct {
+                    let url = if dp.starts_with("https://") {
+                        dp
+                    } else {
+                        format!("https://{}{dp}", whatsapp_rust::download::DEFAULT_MEDIA_HOSTS[0])
+                    };
+                    let dest = local_avatar.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let bytes = ureq::get(&url)
+                            .call()
+                            .ok()?
+                            .body_mut()
+                            .read_to_vec()
+                            .ok()?;
+                        std::fs::write(&dest, &bytes).ok()?;
+                        Some(dest.to_string_lossy().to_string())
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                } else {
+                    None
+                };
+                items.push(ChannelItem {
+                    id,
+                    name: if meta.name.trim().is_empty() {
+                        meta.jid.user.to_string()
+                    } else {
+                        meta.name
+                    },
+                    description: meta.description.filter(|s| !s.trim().is_empty()),
+                    subscriber_count: meta.subscriber_count,
+                    avatar_path,
+                    muted: meta.muted.unwrap_or(false),
+                });
+            }
+            items.sort_by_key(|c| c.name.to_lowercase());
+            let _ = commands.send(Command::InternalChannelsReady { items });
+        });
+    }
+
+    fn fetch_channel_messages(&mut self, channel_id: String) {
+        let (Some(client), Some(jid)) = (self.client.clone(), parse_jid(&channel_id)) else {
+            return;
+        };
+        if !client.is_socket_connected() {
+            return;
+        }
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            if let Ok(list) = client.newsletter().get_messages(jid, 30, None).await {
+                let messages = list
+                    .into_iter()
+                    .filter_map(|m| {
+                        let msg = m.message?;
+                        let id = m
+                            .message_id
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| format!("ch-{}", m.server_id));
+                        Some((id, m.timestamp as i64, msg))
+                    })
+                    .collect();
+                let _ = commands.send(Command::InternalChannelMessagesReady {
+                    channel_id,
+                    messages,
+                });
+            }
+        });
+    }
+
+    fn refresh_communities(&mut self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !client.is_socket_connected() {
+            return;
+        }
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let mut items: Vec<CommunityItem> = Vec::new();
+            match client.community().fetch_participating_metadata().await {
+                Ok(map) => {
+                    for (jid, meta) in map {
+                        let name = meta
+                            .subject
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| jid.user.to_string());
+                        items.push(CommunityItem {
+                            id: jid.to_string(),
+                            name,
+                            description: meta.description.filter(|s| !s.trim().is_empty()),
+                            participant_count: meta.participant_count.unwrap_or(0),
+                            avatar_path: None,
+                            subgroups: Vec::new(),
+                        });
+                    }
+                }
+                Err(_) => {
+                    if let Ok(overviews) = client.community().list_participating().await {
+                        for ov in overviews {
+                            let name = ov
+                                .subject
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| ov.id.user.to_string());
+                            items.push(CommunityItem {
+                                id: ov.id.to_string(),
+                                name,
+                                description: None,
+                                participant_count: ov.participant_count.unwrap_or(0),
+                                avatar_path: None,
+                                subgroups: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+            for community in &mut items {
+                let Some(jid) = parse_jid(&community.id) else {
+                    continue;
+                };
+                if let Ok(sgs) = client.community().get_subgroups(&jid).await {
+                    let mut mapped: Vec<CommunitySubgroupItem> = sgs
+                        .into_iter()
+                        .map(|sg| CommunitySubgroupItem {
+                            id: sg.id.to_string(),
+                            name: if sg.subject.trim().is_empty() {
+                                if sg.is_default_sub_group {
+                                    "Announcements".to_owned()
+                                } else {
+                                    sg.id.user.to_string()
+                                }
+                            } else {
+                                sg.subject
+                            },
+                            participant_count: sg.participant_count.unwrap_or(0),
+                            is_announcement: sg.is_default_sub_group,
+                            avatar_path: None,
+                        })
+                        .collect();
+                    mapped.sort_by(|a, b| {
+                        b.is_announcement
+                            .cmp(&a.is_announcement)
+                            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    });
+                    community.subgroups = mapped;
+                }
+            }
+            items.sort_by_key(|c| c.name.to_lowercase());
+            let _ = commands.send(Command::InternalCommunitiesReady { items });
+        });
+    }
+
+    fn fetch_full_avatar(&mut self, chat_id: String) {
+        let chat_id = self.archive.canonical(&chat_id);
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !client.is_socket_connected() {
+            return;
+        }
+        let path = self.archive.avatar_file_for(&chat_id);
+        let mut candidates: Vec<Jid> = parse_jid(&chat_id).into_iter().collect();
+        for lid in self.archive.lids_for_pn(&chat_id) {
+            if let Some(lid_jid) = parse_jid(&lid) {
+                candidates.push(lid_jid);
+            }
+        }
+        if candidates.is_empty() {
+            return;
+        }
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let fetched = async {
+                let mut found_url: Option<String> = None;
+                'search: for jid in &candidates {
+                    let target = if jid.is_group() {
+                        whatsapp_rust::ProfilePictureTarget::Group(jid)
+                    } else {
+                        whatsapp_rust::ProfilePictureTarget::Contact(jid)
+                    };
+                    let request = whatsapp_rust::ProfilePictureRequest::new(
+                        target,
+                        whatsapp_rust::ProfilePictureType::Full,
+                    );
+                    if let Ok(lookup) = client.pictures().lookup(request).await
+                        && let Some(pic) = lookup.into_found()
+                    {
+                        found_url = Some(pic.url);
+                        break 'search;
+                    }
+                }
+                let Some(url) = found_url else {
+                    return Ok::<Option<PathBuf>, String>(None);
+                };
+                let bytes = tokio::task::spawn_blocking(move || {
+                    ureq::get(&url)
+                        .call()
+                        .and_then(|mut resp| resp.body_mut().read_to_vec())
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                tokio::fs::write(&path, &bytes)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Some(path))
+            }
+            .await;
+            if let Ok(Some(path)) = fetched {
+                let _ = commands.send(Command::InternalAvatarReady {
+                    chat_id,
+                    path: Some(path),
+                });
+            }
+        });
+    }
+
     fn queue_missing_avatars(&mut self, limit: usize) {
         let missing = self.archive.chats_missing_avatars(limit);
+        let connected = self
+            .client
+            .as_ref()
+            .is_some_and(|c| c.is_socket_connected());
+        log::info!(
+            "avatar queue: missing={} socket_connected={connected}",
+            missing.len()
+        );
         for chat_id in missing {
             self.fetch_avatar(chat_id);
         }
@@ -1629,6 +2749,7 @@ impl Worker {
         if candidates.is_empty() {
             return;
         }
+        let is_community = self.archive.is_community_id(&chat_id);
         self.avatar_inflight.insert(chat_id.clone());
         let commands = self.commands.clone();
         let sem = Arc::clone(&self.avatar_sem);
@@ -1637,21 +2758,40 @@ impl Worker {
             let fetched = async {
                 let mut found_url: Option<String> = None;
                 'search: for jid in &candidates {
-                    let target = if jid.is_group() {
-                        whatsapp_rust::ProfilePictureTarget::Group(jid)
+                    let targets: Vec<whatsapp_rust::ProfilePictureTarget<'_>> = if is_community {
+                        vec![
+                            whatsapp_rust::ProfilePictureTarget::Community(jid),
+                            whatsapp_rust::ProfilePictureTarget::Group(jid),
+                        ]
+                    } else if jid.is_group() {
+                        vec![
+                            whatsapp_rust::ProfilePictureTarget::Group(jid),
+                            whatsapp_rust::ProfilePictureTarget::Community(jid),
+                        ]
                     } else {
-                        whatsapp_rust::ProfilePictureTarget::Contact(jid)
+                        vec![whatsapp_rust::ProfilePictureTarget::Contact(jid)]
                     };
-                    for size in [
-                        whatsapp_rust::ProfilePictureType::Preview,
-                        whatsapp_rust::ProfilePictureType::Full,
-                    ] {
-                        let request = whatsapp_rust::ProfilePictureRequest::new(target.clone(), size);
-                        if let Ok(lookup) = client.pictures().lookup(request).await
-                            && let Some(pic) = lookup.into_found()
-                        {
-                            found_url = Some(pic.url);
-                            break 'search;
+                    for target in targets {
+                        for size in [
+                            whatsapp_rust::ProfilePictureType::Preview,
+                            whatsapp_rust::ProfilePictureType::Full,
+                        ] {
+                            let request = whatsapp_rust::ProfilePictureRequest::new(target.clone(), size);
+                            match client.pictures().lookup(request).await {
+                                Ok(lookup) => {
+                                    if let Some(pic) = lookup.into_found() {
+                                        found_url = Some(pic.url);
+                                        break 'search;
+                                    }
+                                }
+                                Err(err) => {
+                                    log::warn!(
+                                        "avatar lookup failed (group={} community={} size={size:?}): {err}",
+                                        jid.is_group(),
+                                        is_community
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -1669,9 +2809,13 @@ impl Worker {
                 tokio::fs::write(&path, &bytes)
                     .await
                     .map_err(|e| e.to_string())?;
+                log::info!("avatar downloaded: {} bytes", bytes.len());
                 Ok(Some(path))
             }
             .await;
+            if let Err(err) = &fetched {
+                log::warn!("avatar fetch error: {err}");
+            }
             let _ = commands.send(Command::InternalAvatarReady {
                 chat_id,
                 path: fetched.ok().flatten(),
@@ -1728,6 +2872,9 @@ struct ParsedHistoryChunk {
 struct ParsedHistoryChat {
     id: String,
     name: Option<String>,
+    archived: Option<bool>,
+    pinned_at: Option<i64>,
+    muted_until: Option<Option<i64>>,
     messages: Vec<ParsedHistoryMsg>,
 }
 
@@ -1817,9 +2964,17 @@ fn parse_history_chunk(compressed: &[u8]) -> Result<ParsedHistoryChunk, String> 
                 raw,
             });
         }
+        let archived = conv.archived;
+        let pinned_at = conv.pinned.map(|when| i64::from(when) * 1000);
+        let muted_until = conv
+            .mute_end_time
+            .map(|end| (end != 0).then_some(end as i64));
         chats.push(ParsedHistoryChat {
             id: chat_id,
             name,
+            archived,
+            pinned_at,
+            muted_until,
             messages,
         });
     }

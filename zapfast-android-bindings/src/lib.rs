@@ -4,8 +4,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use zapfast_core::{
-    ChatSummary as CoreChat, CoreError, CoreEvent as InnerEvent, DeliveryStatus as CoreStatus,
-    LinkState as CoreLinkState, MessageKind as CoreKind, MessageRow as CoreMessage, ZapFastEngine,
+    ChannelItem as CoreChannel, ChatSummary as CoreChat, CommunityItem as CoreCommunity,
+    CommunitySubgroupItem as CoreSubgroup, CoreError, CoreEvent as InnerEvent,
+    DeliveryStatus as CoreStatus, LinkState as CoreLinkState, MessageKind as CoreKind,
+    MessageRow as CoreMessage, SharedMediaItem as CoreShared, StatusItem as CoreStatusItem,
+    StorageInfo as CoreStorageInfo, ZapFastEngine,
 };
 
 uniffi::setup_scaffolding!();
@@ -138,6 +141,8 @@ pub struct ChatItem {
     pub unread: i64,
     pub archived: bool,
     pub pinned: bool,
+    pub pinned_at: i64,
+    pub muted: bool,
     pub last_preview: String,
     pub last_from_me: bool,
     pub last_status: DeliveryStatus,
@@ -154,6 +159,8 @@ impl From<CoreChat> for ChatItem {
             unread: c.unread,
             archived: c.archived,
             pinned: c.pinned,
+            pinned_at: c.pinned_at,
+            muted: c.muted,
             last_preview: c.last_preview,
             last_from_me: c.last_from_me,
             last_status: c.last_status.into(),
@@ -183,6 +190,7 @@ pub struct MessageItem {
     pub quoted_summary: Option<String>,
     pub reactions_summary: String,
     pub edited: bool,
+    pub starred: bool,
     pub has_downloadable_media: bool,
 }
 
@@ -208,7 +216,162 @@ impl From<CoreMessage> for MessageItem {
             quoted_summary: m.quoted_summary,
             reactions_summary: m.reactions_summary,
             edited: m.edited,
+            starred: m.starred,
             has_downloadable_media: m.has_downloadable_media,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct CommunitySubgroup {
+    pub id: String,
+    pub name: String,
+    pub participant_count: u32,
+    pub is_announcement: bool,
+    pub avatar_path: Option<String>,
+}
+
+impl From<CoreSubgroup> for CommunitySubgroup {
+    fn from(s: CoreSubgroup) -> Self {
+        Self {
+            id: s.id,
+            name: s.name,
+            participant_count: s.participant_count,
+            is_announcement: s.is_announcement,
+            avatar_path: s.avatar_path,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct CommunityItem {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub participant_count: u32,
+    pub avatar_path: Option<String>,
+    pub subgroups: Vec<CommunitySubgroup>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ChannelItem {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub subscriber_count: u64,
+    pub avatar_path: Option<String>,
+    pub muted: bool,
+}
+
+impl From<CoreChannel> for ChannelItem {
+    fn from(c: CoreChannel) -> Self {
+        Self {
+            id: c.id,
+            name: c.name,
+            description: c.description,
+            subscriber_count: c.subscriber_count,
+            avatar_path: c.avatar_path,
+            muted: c.muted,
+        }
+    }
+}
+
+impl From<CoreCommunity> for CommunityItem {
+    fn from(c: CoreCommunity) -> Self {
+        Self {
+            id: c.id,
+            name: c.name,
+            description: c.description,
+            participant_count: c.participant_count,
+            avatar_path: c.avatar_path,
+            subgroups: c.subgroups.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct StatusItem {
+    pub id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub timestamp: i64,
+    pub kind: MessageKind,
+    pub body: String,
+    pub media_path: Option<String>,
+    pub background_argb: Option<u32>,
+}
+
+impl From<CoreStatusItem> for StatusItem {
+    fn from(s: CoreStatusItem) -> Self {
+        Self {
+            id: s.id,
+            sender_id: s.sender_id,
+            sender_name: s.sender_name,
+            timestamp: s.timestamp,
+            kind: s.kind.into(),
+            body: s.body,
+            media_path: s.media_path,
+            background_argb: s.background_argb,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SharedMediaItem {
+    pub message_id: String,
+    pub chat_id: String,
+    pub kind: MessageKind,
+    pub body: String,
+    pub media_path: Option<String>,
+    pub thumb_path: Option<String>,
+    pub file_name: Option<String>,
+    pub file_size: i64,
+    pub timestamp: i64,
+}
+
+impl From<CoreShared> for SharedMediaItem {
+    fn from(s: CoreShared) -> Self {
+        Self {
+            message_id: s.message_id,
+            chat_id: s.chat_id,
+            kind: s.kind.into(),
+            body: s.body,
+            media_path: s.media_path,
+            thumb_path: s.thumb_path,
+            file_name: s.file_name,
+            file_size: s.file_size,
+            timestamp: s.timestamp,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct StorageInfo {
+    pub images_bytes: u64,
+    pub images_count: u64,
+    pub videos_bytes: u64,
+    pub videos_count: u64,
+    pub docs_bytes: u64,
+    pub docs_count: u64,
+    pub avatars_bytes: u64,
+    pub thumbs_bytes: u64,
+    pub total_bytes: u64,
+    pub archive_path: String,
+}
+
+impl From<CoreStorageInfo> for StorageInfo {
+    fn from(i: CoreStorageInfo) -> Self {
+        Self {
+            images_bytes: i.images_bytes,
+            images_count: i.images_count,
+            videos_bytes: i.videos_bytes,
+            videos_count: i.videos_count,
+            docs_bytes: i.docs_bytes,
+            docs_count: i.docs_count,
+            avatars_bytes: i.avatars_bytes,
+            thumbs_bytes: i.thumbs_bytes,
+            total_bytes: i.total_bytes,
+            archive_path: i.archive_path,
         }
     }
 }
@@ -225,6 +388,9 @@ pub enum ZapEvent {
     ChatsUpdated {
         chats: Vec<ChatItem>,
     },
+    ArchivedChatsUpdated {
+        chats: Vec<ChatItem>,
+    },
     ChatUpdated {
         chat: ChatItem,
     },
@@ -236,6 +402,28 @@ pub enum ZapEvent {
     },
     MessageChanged {
         item: MessageItem,
+    },
+    StarredUpdated {
+        messages: Vec<MessageItem>,
+    },
+    CommunitiesUpdated {
+        communities: Vec<CommunityItem>,
+    },
+    ChannelsUpdated {
+        channels: Vec<ChannelItem>,
+    },
+    StatusesUpdated {
+        statuses: Vec<StatusItem>,
+    },
+    ChatSharedUpdated {
+        chat_id: String,
+        items: Vec<SharedMediaItem>,
+    },
+    BlocklistUpdated {
+        ids: Vec<String>,
+    },
+    StorageUpdated {
+        info: StorageInfo,
     },
     TypingChanged {
         chat_id: String,
@@ -268,6 +456,9 @@ impl From<InnerEvent> for ZapEvent {
             InnerEvent::ChatsUpdated { chats } => Self::ChatsUpdated {
                 chats: chats.into_iter().map(Into::into).collect(),
             },
+            InnerEvent::ArchivedChatsUpdated { chats } => Self::ArchivedChatsUpdated {
+                chats: chats.into_iter().map(Into::into).collect(),
+            },
             InnerEvent::ChatUpdated { chat } => Self::ChatUpdated { chat: chat.into() },
             InnerEvent::MessagesLoaded {
                 chat_id,
@@ -283,6 +474,24 @@ impl From<InnerEvent> for ZapEvent {
             InnerEvent::MessageChanged { message } => Self::MessageChanged {
                 item: message.into(),
             },
+            InnerEvent::StarredUpdated { messages } => Self::StarredUpdated {
+                messages: messages.into_iter().map(Into::into).collect(),
+            },
+            InnerEvent::CommunitiesUpdated { communities } => Self::CommunitiesUpdated {
+                communities: communities.into_iter().map(Into::into).collect(),
+            },
+            InnerEvent::ChannelsUpdated { channels } => Self::ChannelsUpdated {
+                channels: channels.into_iter().map(Into::into).collect(),
+            },
+            InnerEvent::StatusesUpdated { statuses } => Self::StatusesUpdated {
+                statuses: statuses.into_iter().map(Into::into).collect(),
+            },
+            InnerEvent::ChatSharedUpdated { chat_id, items } => Self::ChatSharedUpdated {
+                chat_id,
+                items: items.into_iter().map(Into::into).collect(),
+            },
+            InnerEvent::BlocklistUpdated { ids } => Self::BlocklistUpdated { ids },
+            InnerEvent::StorageUpdated { info } => Self::StorageUpdated { info: info.into() },
             InnerEvent::TypingChanged {
                 chat_id,
                 sender_name,
@@ -337,7 +546,8 @@ impl ZapFastBridge {
                 listener.on_event(ev.into());
             });
 
-        let engine = ZapFastEngine::start(PathBuf::from(data_dir), PathBuf::from(cache_dir), callback)?;
+        let engine =
+            ZapFastEngine::start(PathBuf::from(data_dir), PathBuf::from(cache_dir), callback)?;
         Ok(Arc::new(Self {
             engine: Mutex::new(Some(engine)),
         }))
@@ -353,6 +563,10 @@ impl ZapFastBridge {
         before_timestamp: Option<i64>,
     ) -> Result<(), ZapError> {
         self.with_engine(|e| e.load_messages(chat_id, before_timestamp))
+    }
+
+    pub fn fetch_older_from_phone(&self, chat_id: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.fetch_older_from_phone(chat_id))
     }
 
     pub fn search_messages(&self, query: String) -> Result<(), ZapError> {
@@ -437,6 +651,123 @@ impl ZapFastBridge {
 
     pub fn fetch_avatar(&self, chat_id: String) -> Result<(), ZapError> {
         self.with_engine(|e| e.fetch_avatar(chat_id))
+    }
+
+    pub fn fetch_full_avatar(&self, chat_id: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.fetch_full_avatar(chat_id))
+    }
+
+    pub fn load_archived_chats(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.load_archived_chats())
+    }
+
+    pub fn load_starred(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.load_starred())
+    }
+
+    pub fn load_communities(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.load_communities())
+    }
+
+    pub fn refresh_communities(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.refresh_communities())
+    }
+
+    pub fn load_channels(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.load_channels())
+    }
+
+    pub fn refresh_channels(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.refresh_channels())
+    }
+
+    pub fn fetch_channel_messages(&self, channel_id: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.fetch_channel_messages(channel_id))
+    }
+
+    pub fn load_statuses(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.load_statuses())
+    }
+
+    pub fn load_chat_shared(&self, chat_id: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.load_chat_shared(chat_id))
+    }
+
+    pub fn load_storage_info(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.load_storage_info())
+    }
+
+    pub fn clear_cache(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.clear_cache())
+    }
+
+    pub fn set_pinned(&self, chat_id: String, pinned: bool) -> Result<(), ZapError> {
+        self.with_engine(|e| e.set_pinned(chat_id, pinned))
+    }
+
+    pub fn set_archived(&self, chat_id: String, archived: bool) -> Result<(), ZapError> {
+        self.with_engine(|e| e.set_archived(chat_id, archived))
+    }
+
+    pub fn set_muted(&self, chat_id: String, muted: bool) -> Result<(), ZapError> {
+        self.with_engine(|e| e.set_muted(chat_id, muted))
+    }
+
+    pub fn rename_chat(&self, chat_id: String, name: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.rename_chat(chat_id, name))
+    }
+
+    pub fn set_starred(
+        &self,
+        chat_id: String,
+        message_id: String,
+        starred: bool,
+    ) -> Result<(), ZapError> {
+        self.with_engine(|e| e.set_starred(chat_id, message_id, starred))
+    }
+
+    pub fn fetch_blocklist(&self) -> Result<(), ZapError> {
+        self.with_engine(|e| e.fetch_blocklist())
+    }
+
+    pub fn set_blocked(&self, chat_id: String, blocked: bool) -> Result<(), ZapError> {
+        self.with_engine(|e| e.set_blocked(chat_id, blocked))
+    }
+
+    pub fn leave_group(&self, chat_id: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.leave_group(chat_id))
+    }
+
+    pub fn delete_chat(&self, chat_id: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.delete_chat(chat_id))
+    }
+
+    pub fn exit_and_delete_group(&self, chat_id: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.exit_and_delete_group(chat_id))
+    }
+
+    pub fn unfollow_channel(&self, channel_id: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.unfollow_channel(channel_id))
+    }
+
+    pub fn delete_channel(&self, channel_id: String) -> Result<(), ZapError> {
+        self.with_engine(|e| e.delete_channel(channel_id))
+    }
+
+    pub fn set_auto_download_photos(&self, enabled: bool) -> Result<(), ZapError> {
+        self.with_engine(|e| e.set_auto_download_photos(enabled))
+    }
+
+    pub fn set_send_read_receipts(&self, enabled: bool) -> Result<(), ZapError> {
+        self.with_engine(|e| e.set_send_read_receipts(enabled))
+    }
+
+    pub fn set_send_typing(&self, enabled: bool) -> Result<(), ZapError> {
+        self.with_engine(|e| e.set_send_typing(enabled))
+    }
+
+    pub fn set_keep_archived(&self, enabled: bool) -> Result<(), ZapError> {
+        self.with_engine(|e| e.set_keep_archived(enabled))
     }
 
     pub fn shutdown(&self) {

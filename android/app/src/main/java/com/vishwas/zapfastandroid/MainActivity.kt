@@ -29,37 +29,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val pickWallpaperLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setWallpaperUri(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             val state by viewModel.state.collectAsState()
             ZapFastApp(
                 state = state,
-                onToggleTheme = viewModel::toggleTheme,
-                onSearchChange = viewModel::updateSearch,
-                onSelectChat = viewModel::selectChat,
-                onLoadOlder = viewModel::loadOlderMessages,
-                onSendText = viewModel::sendComposer,
-                onTypingChange = viewModel::setTyping,
+                viewModel = viewModel,
                 onPickImage = { pickImageLauncher.launch(arrayOf("image/*")) },
                 onPickDocument = { pickDocumentLauncher.launch(arrayOf("*/*")) },
-                onReplyTo = viewModel::setReplyingTo,
-                onEditMessage = viewModel::setEditing,
-                onReact = viewModel::react,
-                onDeleteMessage = viewModel::deleteMessage,
-                onDownloadMedia = viewModel::downloadMedia,
-                onRequestAvatar = viewModel::requestAvatar,
-                onRequestPairCode = viewModel::requestPairCode,
-                onRelink = viewModel::relink,
-                onUnlink = viewModel::unlink,
-                onDismissNotice = viewModel::dismissNotice,
+                onPickWallpaper = { pickWallpaperLauncher.launch(arrayOf("image/*")) },
             )
         }
     }
 
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // Free decoded bitmaps aggressively on 3 GB RAM tablets under memory pressure.
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             LocalImageCache.clear()
         }

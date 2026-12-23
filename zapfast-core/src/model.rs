@@ -102,6 +102,8 @@ pub struct ChatSummary {
     pub unread: i64,
     pub archived: bool,
     pub pinned: bool,
+    pub pinned_at: i64,
+    pub muted: bool,
     pub last_preview: String,
     pub last_from_me: bool,
     pub last_status: DeliveryStatus,
@@ -129,7 +131,76 @@ pub struct MessageRow {
     pub quoted_summary: Option<String>,
     pub reactions_summary: String,
     pub edited: bool,
+    pub starred: bool,
     pub has_downloadable_media: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommunitySubgroupItem {
+    pub id: String,
+    pub name: String,
+    pub participant_count: u32,
+    pub is_announcement: bool,
+    pub avatar_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommunityItem {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub participant_count: u32,
+    pub avatar_path: Option<String>,
+    pub subgroups: Vec<CommunitySubgroupItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelItem {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub subscriber_count: u64,
+    pub avatar_path: Option<String>,
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusItem {
+    pub id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub timestamp: i64,
+    pub kind: MessageKind,
+    pub body: String,
+    pub media_path: Option<String>,
+    pub background_argb: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedMediaItem {
+    pub message_id: String,
+    pub chat_id: String,
+    pub kind: MessageKind,
+    pub body: String,
+    pub media_path: Option<String>,
+    pub thumb_path: Option<String>,
+    pub file_name: Option<String>,
+    pub file_size: i64,
+    pub timestamp: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StorageInfo {
+    pub images_bytes: u64,
+    pub images_count: u64,
+    pub videos_bytes: u64,
+    pub videos_count: u64,
+    pub docs_bytes: u64,
+    pub docs_count: u64,
+    pub avatars_bytes: u64,
+    pub thumbs_bytes: u64,
+    pub total_bytes: u64,
+    pub archive_path: String,
 }
 
 #[derive(Clone, Debug)]
@@ -144,6 +215,9 @@ pub enum CoreEvent {
     ChatsUpdated {
         chats: Vec<ChatSummary>,
     },
+    ArchivedChatsUpdated {
+        chats: Vec<ChatSummary>,
+    },
     ChatUpdated {
         chat: ChatSummary,
     },
@@ -155,6 +229,28 @@ pub enum CoreEvent {
     },
     MessageChanged {
         message: MessageRow,
+    },
+    StarredUpdated {
+        messages: Vec<MessageRow>,
+    },
+    CommunitiesUpdated {
+        communities: Vec<CommunityItem>,
+    },
+    ChannelsUpdated {
+        channels: Vec<ChannelItem>,
+    },
+    StatusesUpdated {
+        statuses: Vec<StatusItem>,
+    },
+    ChatSharedUpdated {
+        chat_id: String,
+        items: Vec<SharedMediaItem>,
+    },
+    BlocklistUpdated {
+        ids: Vec<String>,
+    },
+    StorageUpdated {
+        info: StorageInfo,
     },
     TypingChanged {
         chat_id: String,
